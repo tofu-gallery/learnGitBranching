@@ -30,7 +30,7 @@
   },
   "devDependencies": {
     "@originjs/vite-plugin-commonjs": "^1.0.3",
-    "eslint": "^10.14.0",
+    "eslint": "^10.15.0",
     "globals": "^17.14.0",
     "jasmine": "^4.6.0",
     "nyc": "^18.0.0",
@@ -42,7 +42,7 @@
     "flux": "^4.0.3",
     "jquery": "^3.4.0",
     "jquery-ui": "1.13.2",
-    "marked": "^18.2.1",
+    "marked": "^18.3.0",
     "prop-types": "^15.8.1",
     "raphael": "^2.1.0",
     "react": "^17.0.2",
