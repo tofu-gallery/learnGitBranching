@@ -914,17 +914,6 @@ GitEngine.prototype.getLocalBranches = function() {
   });
 };
 
-GitEngine.prototype.printBranchesWithout = function(without) {
-  var commitToBranches = this.getUpstreamBranchSet();
-  var commitID = this.getCommitFromRef(without).get('id');
-
-  var toPrint = commitToBranches[commitID].map(function (branchJSON) {
-    branchJSON.selected = this.HEAD.get('target').get('id') == branchJSON.id;
-    return branchJSON;
-  }, this);
-  this.printBranches(toPrint);
-};
-
 GitEngine.prototype.printBranches = function(branches) {
   var result = '';
   branches.forEach(branch => {
@@ -1775,17 +1764,21 @@ GitEngine.prototype.commit = function(options) {
     changedFiles = this.getStagedChanges().sort();
   }
 
-  var targetCommit = this.getCommitFromRef(this.HEAD);
+  var headCommit = this.getCommitFromRef(this.HEAD);
+  var parents = [headCommit];
   var id = null;
 
   // if we want to amend, go one above
   if (options.isAmend) {
-    targetCommit = this.resolveID('HEAD~1');
-    id = this.rebaseAltID(this.getCommitFromRef('HEAD').get('id'));
+    // the root commit has nothing above it, so this throws there
+    this.resolveID('HEAD~1');
+    // a merge commit stays a merge, so keep all of its parents
+    parents = headCommit.get('parents').slice();
+    id = this.rebaseAltID(headCommit.get('id'));
   }
 
   var commitOptions = changedFiles ? { changedFiles: changedFiles } : {};
-  var newCommit = this.makeCommit([targetCommit], id, commitOptions);
+  var newCommit = this.makeCommit(parents, id, commitOptions);
   if (this.getDetachedHead() && this.mode === 'git') {
     this.command.addWarning(intl.str('git-warning-detached'));
   }
@@ -1877,40 +1870,29 @@ GitEngine.prototype.doesRefExist = function(ref) {
 GitEngine.prototype.resolveStringRef = function(ref) {
   ref = this.crappyUnescape(ref);
 
-  if (this.refs[ref]) {
-    return this.refs[ref];
-  }
-  // Commit hashes like C4 are case insensitive
-  if (ref.match(/^c\d+'*/) && this.refs[ref.toUpperCase()]) {
-    return this.refs[ref.toUpperCase()];
+  // Try the longest name first. A simulated commit ID like C1'^4
+  // can itself contain a caret, even before a relative suffix.
+  var name = ref;
+  while (name) {
+    var id = /^c\d+(?:'+|'\^\d+)?$/.test(name) ? name.toUpperCase() : name;
+    if (Object.prototype.hasOwnProperty.call(this.refs, id)) {
+      var target = this.refs[id];
+      if (name === ref) {
+        return target;
+      }
+      return this.resolveRelativeRef(this.getCommitFromRef(target), ref.slice(name.length));
+    }
+
+    var suffix = /[~^]\d*$/.exec(name);
+    if (!suffix) {
+      break;
+    }
+    name = name.slice(0, suffix.index);
   }
 
-  // Attempt to split ref string into a reference and a string of ~ and ^ modifiers.
-  var startRef = null;
-  var relative = null;
-  var regex = /^([a-zA-Z0-9]+)(([~\^]\d*)*)$/;
-  var matches = regex.exec(ref);
-  if (matches) {
-    startRef = matches[1];
-    relative = matches[2];
-  } else {
-    throw new GitError({
-      msg: intl.str('git-error-exist', {ref: ref})
-    });
-  }
-
-  if (!this.refs[startRef]) {
-    throw new GitError({
-      msg: intl.str('git-error-exist', {ref: ref})
-    });
-  }
-  var commit = this.getCommitFromRef(startRef);
-
-  if (relative) {
-    commit = this.resolveRelativeRef( commit, relative );
-  }
-
-  return commit;
+  throw new GitError({
+    msg: intl.str('git-error-exist', {ref: ref})
+  });
 };
 
 GitEngine.prototype.getCommitFromRef = function(ref) {

@@ -39,6 +39,34 @@ describe('Git', function() {
     );
   });
 
+  describe('git branch --contains', function() {
+    var setup = 'git fakeCreateRemote; git branch behind C0; ';
+
+    [
+      ['--contains HEAD', '* main\n'],
+      ['--contains', '* main\n'],
+      ['-r --contains', 'o/main\n'],
+      ['-r --contains C1', 'o/main\n'],
+      ['--all --contains C1', '* main\no/main\n']
+    ].forEach(function(test) {
+      it('lists matching branches for ' + test[0], function() {
+        return runCommand(setup + 'git branch ' + test[0], function(message) {
+          expect(message).toBe(test[1]);
+        });
+      });
+    });
+
+    it('continues after a commit that only a tag points to', async function() {
+      var HeadlessGit = require('../src/js/git/headless').HeadlessGit;
+      var repo = new HeadlessGit();
+      await repo.sendCommand(
+        'git checkout C0; git commit; git tag saved; git checkout main; ' +
+        'git branch --contains saved; git branch next'
+      );
+      expect(repo.gitEngine.exportTree().branches.next.target).toBe('C1');
+    });
+  });
+
   it('handles branch -m rename of another branch', function() {
     return expectTreeAsync(
       'git branch banana C0; git branch -m banana apple',
@@ -79,6 +107,45 @@ describe('Git', function() {
       'git checkout -b side',
       '{"branches":{"main":{"target":"C1","id":"main"},"side":{"target":"C1","id":"side"}},"commits":{"C0":{"parents":[],"id":"C0","rootCommit":true},"C1":{"parents":["C0"],"id":"C1"}},"HEAD":{"target":"side","id":"HEAD"}}'
     );
+  });
+
+  describe('Relative refs', function() {
+    var HeadlessGit = require('../src/js/git/headless').HeadlessGit;
+
+    [
+      ['git branch feat/api; git commit', 'feat/api~1'],
+      ['git commit; git branch fix-1_a', 'fix-1_a~1^'],
+      ['git tag v1.0', 'v1.0^'],
+      ['git fakeCreateRemote', 'o/main~1'],
+      ['git commit --amend', "C1'^"],
+      ['git commit', 'c2~2'],
+      ['git commit --amend', "c1'^"],
+      [Array(4).fill('git commit --amend').join('; '), "C1'^4~1"]
+    ].forEach(function([setup, ref]) {
+      it('checks out the ancestor named by ' + ref, async function() {
+        var repo = new HeadlessGit();
+        await repo.sendCommand(setup + '; git checkout ' + ref);
+        expect(repo.gitEngine.exportTree().HEAD.target).toBe('C0');
+      });
+    });
+
+    it('prefers an exact commit ID containing a caret', async function() {
+      var repo = new HeadlessGit();
+      await repo.sendCommand('git commit --amend; '.repeat(4) + "git checkout C1'^4");
+      expect(repo.gitEngine.exportTree().HEAD.target).toBe("C1'^4");
+    });
+
+    it('rejects a malformed suffix on an existing branch', function() {
+      return runCommand('git branch fix-1; git checkout fix-1~1x', function(message) {
+        expect(message).toBe(intl.str('git-error-exist', { ref: 'fix-1~1x' }));
+      });
+    });
+
+    it('keeps branch names case sensitive even if they start like commit IDs', function() {
+      return runCommand('git branch C1-FIX; git checkout c1-fix~1', function(message) {
+        expect(message).toBe(intl.str('git-error-exist', { ref: 'c1-fix~1' }));
+      });
+    });
   });
 
   describe('Switches', function() {
@@ -380,6 +447,27 @@ describe('Git', function() {
       'git commit --amend',
       '%7B%22branches%22%3A%7B%22main%22%3A%7B%22target%22%3A%22C1%27%22%2C%22id%22%3A%22main%22%7D%7D%2C%22commits%22%3A%7B%22C0%22%3A%7B%22parents%22%3A%5B%5D%2C%22id%22%3A%22C0%22%2C%22rootCommit%22%3Atrue%7D%2C%22C1%22%3A%7B%22parents%22%3A%5B%22C0%22%5D%2C%22id%22%3A%22C1%22%7D%2C%22C1%27%22%3A%7B%22parents%22%3A%5B%22C0%22%5D%2C%22id%22%3A%22C1%27%22%7D%7D%2C%22HEAD%22%3A%7B%22target%22%3A%22main%22%2C%22id%22%3A%22HEAD%22%7D%7D'
     );
+  });
+
+  describe('Amending a merge commit', function() {
+    var HeadlessGit = require('../src/js/git/headless').HeadlessGit;
+    var MERGE = 'git checkout -b side C1; git commit; git checkout main; git commit; git merge side; ';
+
+    it('keeps both parents in order', async function() {
+      var repo = new HeadlessGit();
+      await repo.sendCommand(MERGE + 'git commit --amend');
+      var tree = repo.gitEngine.exportTree();
+      expect(tree.branches.main.target).toBe("C4'");
+      expect(tree.commits["C4'"].parents).toEqual(['C3', 'C2']);
+    });
+
+    it('keeps the merged commits in the history', async function() {
+      var repo = new HeadlessGit();
+      await repo.sendCommand(MERGE + 'git commit --amend; git commit --amend; git branch -d side; git gc');
+      var tree = repo.gitEngine.exportTree();
+      expect(Object.keys(tree.commits).sort()).toEqual(['C0', 'C1', 'C2', "C4''", 'C3'].sort());
+      expect(tree.commits["C4''"].parents).toEqual(['C3', 'C2']);
+    });
   });
 
   it('Cherry picks', function() {
