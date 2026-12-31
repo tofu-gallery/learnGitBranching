@@ -260,7 +260,7 @@ GitEngine.prototype.exportTree = function() {
   }, this);
 
   var HEAD = this.HEAD.toJSON();
-  HEAD.lastTarget = HEAD.lastLastTarget = HEAD.visBranch = HEAD.visTag = undefined;
+  HEAD.previousID = HEAD.visBranch = HEAD.visTag = undefined;
   HEAD.target = HEAD.target.get('id');
   totalExport.HEAD = HEAD;
 
@@ -2387,22 +2387,7 @@ GitEngine.prototype.getUpstreamDiffFromSet = function(stopSet, location) {
 
 GitEngine.prototype.getInteractiveRebaseCommits = function(targetSource, currentLocation) {
   var stopSet = Graph.getUpstreamSet(this, targetSource);
-  var toRebaseRough = [];
-
-  // standard BFS
-  var pQueue = [this.getCommitFromRef(currentLocation)];
-
-  while (pQueue.length) {
-    var popped = pQueue.pop();
-
-    if (stopSet[popped.get('id')]) {
-      continue;
-    }
-
-    toRebaseRough.push(popped);
-    pQueue = pQueue.concat(popped.get('parents'));
-    pQueue.sort(this.dateSortFunc);
-  }
+  var toRebaseRough = Graph.bfsFromLocationWithSet(this, currentLocation, stopSet);
 
   // throw out merge's real fast and see if we have anything to do
   var toRebase = [];
@@ -2436,8 +2421,8 @@ GitEngine.prototype.rebaseInteractiveTest = function(targetSource, currentLocati
   var rebaseOrder;
   if (options['interactiveTest'].length === 0) {
     // If no commits were explicitly specified for the rebase, act like the user didn't change anything
-    // in the rebase dialog and hit confirm
-    rebaseOrder = toRebase;
+    // in the rebase dialog and hit confirm (InteractiveRebaseView reverses toRebase to base-to-tip order)
+    rebaseOrder = toRebase.slice().reverse();
   } else {
     // Get the list and order of commits specified
     var idsToRebase = options['interactiveTest'][0].split(',');
@@ -2759,6 +2744,31 @@ GitEngine.prototype.checkout = function(idOrTarget) {
   this.HEAD.set('target', target);
 };
 
+// What the user's own checkout and switch commands go through. Rebases, pulls
+// and commits move HEAD too, but like in git "checkout -" ignores those.
+GitEngine.prototype.switchTo = function(idOrTarget) {
+  var target = this.resolveID(idOrTarget);
+  var previous = this.HEAD.get('target');
+  this.checkout(target);
+  // nor does git count checking out HEAD, or the commit it is detached at
+  if (target === this.HEAD ||
+      (this.getDetachedHead() && this.HEAD.get('target') === previous)) {
+    return;
+  }
+  this.HEAD.set('previousID', previous.get('id'));
+};
+
+GitEngine.prototype.switchToPrevious = function() {
+  var previousID = this.HEAD.get('previousID');
+  if (!previousID) {
+    throw new GitError({
+      msg: intl.str('git-result-nothing')
+    });
+  }
+  // looked up by name, so this throws if the branch is gone by now
+  this.switchTo(previousID);
+};
+
 GitEngine.prototype.forceBranch = function(branchName, where) {
   branchName = this.crappyUnescape(branchName);
   // if branchname doesn't exist...
@@ -2842,6 +2852,8 @@ GitEngine.prototype.describe = function(ref) {
   });
 
   var pQueue = [startCommit];
+  var queued = {};
+  queued[startCommit.get('id')] = true;
   var foundTag;
   while (pQueue.length) {
     var popped = pQueue.pop();
@@ -2853,8 +2865,18 @@ GitEngine.prototype.describe = function(ref) {
 
     var parents = popped.get('parents');
     if (parents && parents.length) {
-      pQueue = pQueue.concat(parents);
-      pQueue.sort(this.dateSortFunc);
+      var added = false;
+      parents.forEach(function(parent) {
+        var parentID = parent.get('id');
+        if (!queued[parentID]) {
+          queued[parentID] = true;
+          pQueue.push(parent);
+          added = true;
+        }
+      });
+      if (added) {
+        pQueue.sort(this.dateSortFunc);
+      }
     }
   }
 
@@ -3298,19 +3320,9 @@ class Ref {
 
   set(key, value) {
     if (typeof key === 'object') {
-      var oldTarget = this.attributes.target;
       Object.assign(this.attributes, key);
-      // Check if target changed for HEAD tracking
-      if (key.target !== undefined && oldTarget !== key.target && this.get('id') === 'HEAD') {
-        this.targetChanged(this, key.target);
-      }
     } else {
-      var oldVal = this.attributes[key];
       this.attributes[key] = value;
-      // Check if target changed for HEAD tracking
-      if (key === 'target' && oldVal !== value && this.get('id') === 'HEAD') {
-        this.targetChanged(this, value);
-      }
     }
     return this;
   }
@@ -3335,13 +3347,6 @@ class Ref {
       throw new Error('must be given an id');
     }
     this.set('type', 'general ref');
-
-    if (this.get('id') == 'HEAD') {
-      this.set('lastLastTarget', null);
-      this.set('lastTarget', this.get('target'));
-      // have HEAD remember where it is for checkout -
-      // Note: we handle this in set() method now
-    }
   }
 
   getIsRemote() {
@@ -3350,14 +3355,6 @@ class Ref {
 
   getName() {
     return this.get('id');
-  }
-
-  targetChanged(model, targetValue, ev) {
-    // push our little 3 stack back. we need to do this because
-    // backbone doesn't give you what the value WAS, only what it was changed
-    // TO
-    this.attributes.lastLastTarget = this.attributes.lastTarget;
-    this.attributes.lastTarget = targetValue;
   }
 
   toString() {
